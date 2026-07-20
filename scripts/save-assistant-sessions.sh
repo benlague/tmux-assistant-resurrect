@@ -268,7 +268,8 @@ register_codex_session_id() {
 # Returns: the remaining flags/args as a single whitespace-normalized string.
 #
 # Per-tool stripping:
-#   claude:   --resume <id>, --resume=<id>
+#   claude:   --resume/--session-id (both forms), --continue, --fork-session,
+#             --name <value> (see sanitize_claude_cli_args in lib-detect.sh)
 #   opencode: -s <id>, --session <id>, --session=<id>
 #   codex:    resume <id> (positional subcommand)
 extract_cli_args() {
@@ -298,8 +299,10 @@ extract_cli_args() {
 	# and to tolerate multiple spaces between flag and value.
 	case "$tool" in
 	claude)
-		# --resume <id> or --resume=<id>
-		args=$(echo "$args" | sed -E 's/--resume[= ] *[^ ]*//')
+		# Strip session-identity flags (--resume/--session-id/--continue/
+		# --fork-session) and --name — restore re-adds identity via --resume,
+		# and multi-word --name values can't survive ps argv flattening.
+		args=$(sanitize_claude_cli_args "$args")
 		;;
 	opencode)
 		# -s <id>, --session <id>, --session=<id>

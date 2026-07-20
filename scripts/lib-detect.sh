@@ -78,6 +78,34 @@ pane_has_assistant() {
 	return 1
 }
 
+# --- sanitize_claude_cli_args ---
+# Strip Claude session-identity flags and --name from a flat args string.
+#
+# Restore always supplies session identity via --resume, so a leftover
+# --session-id (from a launcher like `claude --session-id <id> --name <name>`)
+# makes the CLI abort with "--session-id can only be used with --continue or
+# --resume if --fork-session is also specified". The other identity flags
+# (--resume/-r, --continue/-c, --fork-session) would duplicate or silently
+# change what the appended --resume does.
+#
+# --name is dropped because ps flattens argv: a multi-word name like
+# "session 50" can't be re-quoted on restore, and its tail words would be
+# passed to claude as a positional prompt. The resumed session keeps its
+# stored name anyway. Value tokens after --name are consumed up to the next
+# flag (token starting with "-").
+#
+# Usage: sanitize_claude_cli_args <flat_args_string>
+sanitize_claude_cli_args() {
+	echo "$1" | sed -E '
+		s/--(resume|session-id)[= ] *[^- ][^ ]*//g
+		s/--(resume|session-id|continue|fork-session)( |$)/ /g
+		s/(^| )-r( +[^- ][^ ]*)?( |$)/ /g
+		s/(^| )-c( |$)/ /g
+		s/--name=[^ ]*//g
+		s/--name( +[^-][^ ]*)*( |$)/ /g
+		s/  +/ /g; s/^ //; s/ $//'
+}
+
 # --- posix_quote ---
 # POSIX-safe single-quote escaping.  Wraps value in single quotes and
 # replaces embedded single quotes with the sequence '"'"' which closes

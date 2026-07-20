@@ -1901,6 +1901,43 @@ assert_eq "Claude no extra flags" "" \
 assert_eq "Claude bare binary" "" \
 	"$(extract_cli_args "claude" "claude")"
 
+# Claude: strip --session-id <id> (launcher-injected; conflicts with the
+# --resume that restore appends — the CLI aborts unless --fork-session is set)
+assert_eq "Claude strip --session-id" "--dangerously-skip-permissions" \
+	"$(extract_cli_args "claude" "claude --dangerously-skip-permissions --session-id a3dd4153-7248-4cde-86a8-b68236675d95")"
+
+# Claude: strip --session-id=<id> (equals form)
+assert_eq "Claude strip --session-id= (equals)" "" \
+	"$(extract_cli_args "claude" "claude --session-id=a3dd4153-7248-4cde-86a8-b68236675d95")"
+
+# Claude: strip multi-word --name value (ps flattens argv quoting, so the
+# tail words would be replayed as a positional prompt on restore)
+assert_eq "Claude strip multi-word --name" "--model opus" \
+	"$(extract_cli_args "claude" "claude --name session 50 --model opus")"
+
+# Claude: strip --name=<value> (equals form)
+assert_eq "Claude strip --name= (equals)" "--model opus" \
+	"$(extract_cli_args "claude" "claude --name=solo --model opus")"
+
+# Claude: strip --continue / --fork-session / -c / -r
+assert_eq "Claude strip session-identity flags" "--model opus" \
+	"$(extract_cli_args "claude" "claude --continue --fork-session --model opus")"
+assert_eq "Claude strip -r with id" "--model opus" \
+	"$(extract_cli_args "claude" "claude -r ses_abc --model opus")"
+assert_eq "Claude strip bare -c" "--model opus" \
+	"$(extract_cli_args "claude" "claude -c --model opus")"
+
+# Claude: regression — control-plane launch shape that broke restore
+# (claude --session-id <id> --name session 50 → restore appended --resume)
+assert_eq "Claude control-plane launch shape" "" \
+	"$(extract_cli_args "claude" "claude --session-id a3dd4153-7248-4cde-86a8-b68236675d95 --name session 50")"
+
+# sanitize_claude_cli_args directly (also used by restore as defense in depth)
+assert_eq "Sanitize poisoned sidecar args" "" \
+	"$(sanitize_claude_cli_args "--session-id da4b8d5b-be97-4161-9e17-47001130d79b --name fabel monday")"
+assert_eq "Sanitize preserves safe flags" "--dangerously-skip-permissions --model claude-opus-4-6[1m]" \
+	"$(sanitize_claude_cli_args "--dangerously-skip-permissions --resume ses_x --model claude-opus-4-6[1m]")"
+
 # OpenCode: strip -s <id>
 assert_eq "OpenCode strip -s" "--verbose" \
 	"$(extract_cli_args "opencode" "opencode --verbose -s ses_abc")"
@@ -2319,6 +2356,59 @@ assert_contains "Bracket model: model name quoted" "$bracket_log" "'claude-opus-
 assert_contains "Bracket model: uses command claude" "$bracket_log" "command claude"
 
 kill_pane_children test-restore-bracket true
+
+# --- Test 10g: Restore sanitizes poisoned claude cli_args from old sidecars ---
+#
+# Regression: sidecars written before sanitize_claude_cli_args could contain
+# --session-id plus a multi-word --name (argv flattened by ps). Restore then
+# built `claude --session-id <id> --name 'session' '50' --resume <id>`, which
+# the CLI rejects ("--session-id can only be used with --continue or --resume
+# if --fork-session is also specified") — the session never reopened.
+
+suite "restore_sanitize"
+echo ""
+echo "=== Test 10g: restore sanitizes poisoned claude cli_args ==="
+echo ""
+
+tmux new-session -d -s test-restore-poison -c /tmp 2>/dev/null || true
+sleep 0.5
+
+cat >"$HOME/.tmux/resurrect/assistant-sessions.json" <<'RPOISON'
+{
+  "timestamp": "2026-01-01T00:00:00Z",
+  "sessions": [
+    {
+      "pane": "test-restore-poison:0.0",
+      "tool": "claude",
+      "session_id": "ses_poison_test",
+      "cwd": "/tmp",
+      "pid": "99999",
+      "cli_args": "--session-id ses_poison_test --name session 50 --dangerously-skip-permissions"
+    }
+  ]
+}
+RPOISON
+
+>"$RESTORE_LOG"
+just restore 2>&1
+sleep 5
+
+poison_log=$(cat "$RESTORE_LOG")
+assert_contains "Poisoned args: restore ran" "$poison_log" "ses_poison_test"
+assert_contains "Poisoned args: --resume present" "$poison_log" "--resume 'ses_poison_test'"
+assert_contains "Poisoned args: safe flag preserved" "$poison_log" "--dangerously-skip-permissions"
+if echo "$poison_log" | grep -q -- "--session-id"; then
+	fail "Poisoned args: --session-id should be stripped from restore command"
+else
+	pass "Poisoned args: --session-id stripped"
+fi
+if echo "$poison_log" | grep -q "'session' '50'"; then
+	fail "Poisoned args: multi-word --name value should not leak as positional args"
+else
+	pass "Poisoned args: --name value did not leak"
+fi
+
+kill_pane_children test-restore-poison true
 
 # --- Summary ---
 

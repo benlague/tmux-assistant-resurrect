@@ -122,6 +122,15 @@ while read -r entry; do
 	# practice, but a corrupt/tampered sidecar JSON could inject shell commands.
 	safe_sid=$(posix_quote "$session_id")
 
+	# Defense in depth for claude: re-sanitize saved args. Sidecars written by
+	# older save scripts may still carry --session-id/--continue/--fork-session
+	# (which conflict with the --resume appended below) or --name values whose
+	# word boundaries were lost to ps flattening (the tail words would be sent
+	# to claude as a positional prompt).
+	if [ "$tool" = "claude" ] && [ -n "$cli_args" ]; then
+		cli_args=$(sanitize_claude_cli_args "$cli_args")
+	fi
+
 	# Quote cli_args tokens and disable glob expansion while splitting, so
 	# args like "claude-opus-4-6[1m]" are treated literally.
 	safe_cli_args=""
